@@ -1,0 +1,36 @@
+#ifndef CAN_CMD_LINGZU_H
+#define CAN_CMD_LINGZU_H
+
+#include "motor.h"
+#include "stm32f4xx_hal.h"
+
+#define LINGZU_NUM             127U
+#define LINGZU_MASTER_ID       0xFDU
+#define LINGZU_POSITION_LIMIT  12.57f
+#define LINGZU_FEEDBACK_SPEED_LIMIT 50.0f
+#define LINGZU_SPEED_LIMIT     10.0f
+#define LINGZU_TORQUE_LIMIT    6.0f
+#define LINGZU_CURRENT_LIMIT   1.0f
+
+#define LINGZU_MODE_MOTION   0U
+#define LINGZU_MODE_PP       1U
+#define LINGZU_MODE_SPEED    2U
+#define LINGZU_MODE_CURRENT  3U
+#define LINGZU_MODE_CSP      5U
+
+HAL_StatusTypeDef LingzuControl(
+    Motor_s *p_motor, float torque, float position, float velocity, float kp, float kd);
+HAL_StatusTypeDef LingzuMotionControl(Motor_s *p_motor, float kp, float kd);
+HAL_StatusTypeDef LingzuSpeedControl(Motor_s *p_motor);
+HAL_StatusTypeDef LingzuCurrentControl(Motor_s *p_motor);
+HAL_StatusTypeDef LingzuEnable(Motor_s *p_motor);
+HAL_StatusTypeDef LingzuSetMode(Motor_s *p_motor, uint8_t mode);
+HAL_StatusTypeDef LingzuSetActiveReport(Motor_s *p_motor, bool enable);
+HAL_StatusTypeDef LingzuRequestFeedback(Motor_s *p_motor);
+HAL_StatusTypeDef LingzuReadParam(Motor_s *p_motor, uint16_t index);
+HAL_StatusTypeDef LingzuWriteParam(Motor_s *p_motor, uint16_t index, float value);
+HAL_StatusTypeDef LingzuWriteParamU8(Motor_s *p_motor, uint16_t index, uint8_t value);
+HAL_StatusTypeDef LingzuSendTarget(Motor_s *p_motor, float kp, float kd);
+HAL_StatusTypeDef LingzuStop(Motor_s *p_motor);
+
+#endif /* CAN_CMD_LINGZU_H */

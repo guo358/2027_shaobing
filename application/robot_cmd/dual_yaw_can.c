@@ -1,0 +1,469 @@
+#include "dual_yaw_can.h"
+
+#include "bsp_can.h"
+#include "can_typedef.h"
+#include "robot_param.h"
+#include <math.h>
+#include <string.h>
+
+static BoardControlStatus_t published_status;
+static BigYawFeedback_t published_feedback;
+static uint32_t status_ms;
+static bool status_seen;
+static bool feedback_seen;
+
+static BoardNavigation_t received_navigation;
+static BigYawCommand_t received_command;
+static bool navigation_seen;
+static bool command_seen;
+
+static BoardNavigation_t published_navigation;
+static BigYawCommand_t published_command;
+static uint32_t navigation_ms;
+static uint32_t command_ms;
+static bool navigation_published;
+static bool command_published;
+
+static BoardControlStatus_t received_status;
+static BigYawFeedback_t received_feedback;
+static bool received_status_seen;
+static bool received_feedback_seen;
+
+/* Preserve the caller's interrupt state while copying task/ISR shared data. */
+static void CopySnapshot(void *out, const void *source, size_t size)
+{
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    memcpy(out, source, size);
+    __set_PRIMASK(mask);
+}
+
+static bool PutScaled(uint8_t *data, float value, float scale)
+{
+    float scaled = value * scale;
+    if (!isfinite(scaled)) return false;
+
+    float rounded = roundf(scaled);
+    if (rounded < -32768.0f || rounded > 32767.0f) return false;
+    int16_t encoded = (int16_t)rounded;
+    data[0] = (uint8_t)(uint16_t)encoded;
+    data[1] = (uint8_t)((uint16_t)encoded >> 8);
+    return true;
+}
+
+static float GetScaled(const uint8_t *data, float scale)
+{
+    uint16_t bits = (uint16_t)data[0] | (uint16_t)((uint16_t)data[1] << 8);
+    int32_t signed_value = bits >= 32768U ? (int32_t)bits - 65536 : bits;
+    return (float)signed_value / scale;
+}
+
+static bool AngleValid(float value)
+{
+    /* pi is quantized as 3.1416; allow half of one quantization step. */
+    return isfinite(value) && fabsf(value) <= 3.14165f;
+}
+
+static bool ReservedZero(const uint8_t data[8])
+{
+    return data[2] == 0U && data[3] == 0U && data[4] == 0U && data[5] == 0U;
+}
+
+bool BoardLinkPackStatus(const BoardControlStatus_t *value, uint8_t data[8])
+{
+    if (value == NULL || data == NULL || value->pitch_channel < -660 ||
+        value->pitch_channel > 660 || (value->flags & ~31U) ||
+        value->mode > BOARD_MODE_SPIN) return false;
+
+    memset(data, 0, 8);
+    (void)PutScaled(data, value->pitch_channel, 1.0f);
+    data[6] = value->flags | (uint8_t)(value->mode << 5);
+    data[7] = value->seq;
+    return true;
+}
+
+bool BoardLinkUnpackStatus(const uint8_t data[8], BoardControlStatus_t *value)
+{
+    if (data == NULL || value == NULL || !ReservedZero(data) || (data[6] & 0x80U)) return false;
+
+    BoardControlStatus_t next = {
+        .pitch_channel = (int16_t)GetScaled(data, 1.0f),
+        .flags = data[6] & 31U,
+        .mode = (data[6] >> 5) & 3U,
+        .seq = data[7]
+    };
+    if (next.mode > BOARD_MODE_SPIN || next.pitch_channel < -660 || next.pitch_channel > 660) return false;
+    *value = next;
+    return true;
+}
+
+bool BoardLinkPackFeedback(const BigYawFeedback_t *value, uint8_t data[8])
+{
+    if (value == NULL || data == NULL || (value->flags & ~7U) ||
+        !AngleValid(value->heading_rad) || !AngleValid(value->relative_angle_rad)) return false;
+
+    memset(data, 0, 8);
+    if (!PutScaled(data, value->heading_rad, DUAL_YAW_ANGLE_SCALE) ||
+        !PutScaled(data + 2, value->relative_angle_rad, DUAL_YAW_ANGLE_SCALE) ||
+        !PutScaled(data + 4, value->platform_rate_rad_s, DUAL_YAW_RATE_SCALE)) return false;
+    data[6] = value->flags | DUAL_YAW_WIRE_V2;
+    data[7] = value->seq;
+    return true;
+}
+
+bool BoardLinkUnpackFeedback(const uint8_t data[8], BigYawFeedback_t *value)
+{
+    if (data == NULL || value == NULL || !(data[6] & DUAL_YAW_WIRE_V2) ||
+        (data[6] & ~0x87U)) return false;
+
+    BigYawFeedback_t next = {
+        .heading_rad = GetScaled(data, DUAL_YAW_ANGLE_SCALE),
+        .relative_angle_rad = GetScaled(data + 2, DUAL_YAW_ANGLE_SCALE),
+        .platform_rate_rad_s = GetScaled(data + 4, DUAL_YAW_RATE_SCALE),
+        .flags = data[6] & 7U,
+        .seq = data[7]
+    };
+    if (!AngleValid(next.heading_rad) || !AngleValid(next.relative_angle_rad)) return false;
+    *value = next;
+    return true;
+}
+
+bool BoardLinkPackNavigation(const BoardNavigation_t *value, uint8_t data[8])
+{
+    if (value == NULL || data == NULL) return false;
+
+    memset(data, 0, 8);
+    if (!PutScaled(data, value->vx_m_s, DUAL_YAW_SPEED_SCALE) ||
+        !PutScaled(data + 2, value->vy_m_s, DUAL_YAW_SPEED_SCALE) ||
+        !PutScaled(data + 4, value->wz_rad_s, DUAL_YAW_RATE_SCALE)) return false;
+    data[6] = value->valid ? 1U : 0U;
+    data[7] = value->seq;
+    return true;
+}
+
+bool BoardLinkUnpackNavigation(const uint8_t data[8], BoardNavigation_t *value)
+{
+    if (data == NULL || value == NULL || (data[6] & ~1U)) return false;
+
+    *value = (BoardNavigation_t){
+        .vx_m_s = GetScaled(data, DUAL_YAW_SPEED_SCALE),
+        .vy_m_s = GetScaled(data + 2, DUAL_YAW_SPEED_SCALE),
+        .wz_rad_s = GetScaled(data + 4, DUAL_YAW_RATE_SCALE),
+        .valid = data[6] != 0U,
+        .seq = data[7]
+    };
+    return true;
+}
+
+bool BoardLinkPackYawCommand(const BigYawCommand_t *value, uint8_t data[8])
+{
+    if (value == NULL || data == NULL || value->request > BIG_YAW_REQUEST_SCAN ||
+        !AngleValid(value->heading_target_rad)) return false;
+
+    memset(data, 0, 8);
+    (void)PutScaled(data, value->heading_target_rad, DUAL_YAW_ANGLE_SCALE);
+    data[6] = DUAL_YAW_WIRE_V2 | (value->valid ? 1U : 0U) |
+              (uint8_t)(value->request << 1);
+    data[7] = value->seq;
+    return true;
+}
+
+bool BoardLinkUnpackYawCommand(const uint8_t data[8], BigYawCommand_t *value)
+{
+    if (data == NULL || value == NULL || !ReservedZero(data) ||
+        !(data[6] & DUAL_YAW_WIRE_V2) || (data[6] & ~0x87U)) return false;
+
+    BigYawCommand_t next = {
+        .heading_target_rad = GetScaled(data, DUAL_YAW_ANGLE_SCALE),
+        .request = (data[6] >> 1) & 3U,
+        .valid = (data[6] & 1U) != 0U,
+        .seq = data[7]
+    };
+    if (!AngleValid(next.heading_target_rad) || next.request > BIG_YAW_REQUEST_SCAN) return false;
+    *value = next;
+    return true;
+}
+
+void BoardLinkPublishStatus(const BoardControlStatus_t *value)
+{
+    if (value == NULL || ROBOT_BOARD_ROLE != BOARD_ROLE_CHASSIS) return;
+
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    published_status = *value;
+    status_ms = HAL_GetTick();
+    status_seen = true;
+    __set_PRIMASK(mask);
+}
+
+void BoardLinkPublishBigYawFeedback(const BigYawFeedback_t *value)
+{
+    if (value == NULL || ROBOT_BOARD_ROLE != BOARD_ROLE_CHASSIS) return;
+
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    published_feedback = *value;
+    feedback_seen = true;
+    __set_PRIMASK(mask);
+}
+
+void BoardLinkPublishNavigation(const BoardNavigation_t *value)
+{
+    if (value == NULL || ROBOT_BOARD_ROLE != BOARD_ROLE_GIMBAL) return;
+
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    published_navigation = *value;
+    navigation_ms = HAL_GetTick();
+    navigation_published = true;
+    __set_PRIMASK(mask);
+}
+
+void BoardLinkPublishBigYawCommand(const BigYawCommand_t *value)
+{
+    if (value == NULL || ROBOT_BOARD_ROLE != BOARD_ROLE_GIMBAL) return;
+
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    published_command = *value;
+    command_ms = HAL_GetTick();
+    command_published = true;
+    __set_PRIMASK(mask);
+}
+
+static void SendPacket(uint8_t type, uint8_t index, const uint8_t data[8])
+{
+    CanCtrlData_s packet = {
+        .hcan = &hcan2,
+        .tx_header = {
+            .IDE = CAN_ID_STD,
+            .RTR = CAN_RTR_DATA,
+            .DLC = 8,
+            .StdId = CAN_STD_ID_PACK_BASE | (type << TYPE_ID_OFFSET) |
+                     (BOARD_PEER_ID << TARGET_ID_OFFSET) | index
+        }
+    };
+    memcpy(packet.tx_data, data, 8);
+    (void)CAN_SendTxMessage(&packet);
+}
+
+/* Send explicit invalid frames after source data expires, revoking stale goals. */
+static void SendUpperCommands(uint32_t now)
+{
+    static uint8_t navigation_seq;
+    static uint8_t command_seq;
+    BoardNavigation_t navigation;
+    BigYawCommand_t command;
+
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    navigation = published_navigation;
+    command = published_command;
+    if (!navigation_published || (uint32_t)(now - navigation_ms) >= DUAL_YAW_TIMEOUT_MS)
+        memset(&navigation, 0, sizeof(navigation));
+    if (!command_published || (uint32_t)(now - command_ms) >= DUAL_YAW_TIMEOUT_MS)
+        memset(&command, 0, sizeof(command));
+    __set_PRIMASK(mask);
+
+    uint8_t data[8];
+    navigation.seq = navigation_seq++;
+    command.seq = command_seq++;
+    if (!BoardLinkPackNavigation(&navigation, data)) {
+        memset(data, 0, 8);
+        data[7] = navigation.seq;
+    }
+    SendPacket(DUAL_YAW_COMMAND_TYPE, 0, data);
+
+    if (!BoardLinkPackYawCommand(&command, data)) {
+        memset(data, 0, 8);
+        data[6] = DUAL_YAW_WIRE_V2;
+        data[7] = command.seq;
+    }
+    SendPacket(DUAL_YAW_COMMAND_TYPE, 1, data);
+}
+
+void BoardLinkSendLoop(void)
+{
+    static uint32_t last_send;
+    static bool sent;
+    static uint8_t status_seq;
+    static uint8_t feedback_seq;
+    uint32_t now = HAL_GetTick();
+
+    if (sent && (uint32_t)(now - last_send) < DUAL_YAW_PERIOD_MS) return;
+    last_send = now;
+    sent = true;
+
+    if (ROBOT_BOARD_ROLE == BOARD_ROLE_GIMBAL) {
+        SendUpperCommands(now);
+        return;
+    }
+
+    BoardControlStatus_t status;
+    BigYawFeedback_t feedback;
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    status = published_status;
+    feedback = published_feedback;
+    if (!status_seen || (uint32_t)(now - status_ms) >= DUAL_YAW_TIMEOUT_MS)
+        memset(&status, 0, sizeof(status));
+    if (!feedback_seen || (uint32_t)(now - feedback.sample_ms) >= DUAL_YAW_TIMEOUT_MS)
+        memset(&feedback, 0, sizeof(feedback));
+    __set_PRIMASK(mask);
+
+    uint8_t data[8];
+    status.seq = status_seq++;
+    feedback.seq = feedback_seq++;
+    if (!BoardLinkPackStatus(&status, data)) {
+        memset(data, 0, 8);
+        data[7] = status.seq;
+    }
+    SendPacket(DUAL_YAW_STATE_TYPE, 0, data);
+
+    if (!BoardLinkPackFeedback(&feedback, data)) {
+        memset(data, 0, 8);
+        data[6] = DUAL_YAW_WIRE_V2;
+        data[7] = feedback.seq;
+    }
+    SendPacket(DUAL_YAW_STATE_TYPE, 1, data);
+}
+
+static bool SequenceFresh(uint8_t next, uint8_t previous, uint32_t previous_ms,
+                          bool seen, uint32_t now)
+{
+    uint8_t delta = (uint8_t)(next - previous);
+    return !seen || (delta != 0U &&
+           ((uint32_t)(now - previous_ms) >= DUAL_YAW_TIMEOUT_MS || delta < 128U));
+}
+
+static bool ReceiveLowerState(uint16_t std_id, const uint8_t data[8], uint32_t now)
+{
+    uint16_t base = CAN_STD_ID_PACK_BASE | (DUAL_YAW_STATE_TYPE << TYPE_ID_OFFSET) |
+                    (BOARD_SELF_ID << TARGET_ID_OFFSET);
+    if (std_id == base) {
+        BoardControlStatus_t next;
+        if (!BoardLinkUnpackStatus(data, &next) ||
+            !SequenceFresh(next.seq, received_status.seq, received_status.received_ms,
+                           received_status_seen, now)) return true;
+        next.received_ms = now;
+        received_status = next;
+        received_status_seen = true;
+        return true;
+    }
+    if (std_id == (base | 1U)) {
+        BigYawFeedback_t next;
+        if (!BoardLinkUnpackFeedback(data, &next) ||
+            !SequenceFresh(next.seq, received_feedback.seq, received_feedback.sample_ms,
+                           received_feedback_seen, now)) return true;
+        next.sample_ms = now;
+        received_feedback = next;
+        received_feedback_seen = true;
+        return true;
+    }
+    return false;
+}
+
+bool BoardLinkHandleRx(uint16_t std_id, const uint8_t data[8])
+{
+    uint32_t now = HAL_GetTick();
+    if (ROBOT_BOARD_ROLE == BOARD_ROLE_GIMBAL) return ReceiveLowerState(std_id, data, now);
+
+    uint16_t base = CAN_STD_ID_PACK_BASE | (DUAL_YAW_COMMAND_TYPE << TYPE_ID_OFFSET) |
+                    (BOARD_SELF_ID << TARGET_ID_OFFSET);
+    if (std_id == base) {
+        BoardNavigation_t next;
+        if (!BoardLinkUnpackNavigation(data, &next) ||
+            !SequenceFresh(next.seq, received_navigation.seq, received_navigation.received_ms,
+                           navigation_seen, now)) return true;
+        next.received_ms = now;
+        received_navigation = next;
+        navigation_seen = true;
+        return true;
+    }
+    if (std_id == (base | 1U)) {
+        BigYawCommand_t next;
+        if (!BoardLinkUnpackYawCommand(data, &next) ||
+            !SequenceFresh(next.seq, received_command.seq, received_command.received_ms,
+                           command_seen, now)) return true;
+        next.received_ms = now;
+        received_command = next;
+        command_seen = true;
+        return true;
+    }
+    return false;
+}
+
+bool BoardLinkGetNavigation(BoardNavigation_t *out)
+{
+    if (out == NULL) return false;
+    CopySnapshot(out, &received_navigation, sizeof(*out));
+    if (ROBOT_BOARD_ROLE != BOARD_ROLE_CHASSIS || !out->valid ||
+        (uint32_t)(HAL_GetTick() - out->received_ms) >= DUAL_YAW_TIMEOUT_MS) {
+        memset(out, 0, sizeof(*out));
+        return false;
+    }
+    return true;
+}
+
+bool BoardLinkGetBigYawCommand(BigYawCommand_t *out)
+{
+    if (out == NULL) return false;
+    CopySnapshot(out, &received_command, sizeof(*out));
+    if (ROBOT_BOARD_ROLE != BOARD_ROLE_CHASSIS || !out->valid ||
+        (uint32_t)(HAL_GetTick() - out->received_ms) >= DUAL_YAW_TIMEOUT_MS) {
+        memset(out, 0, sizeof(*out));
+        return false;
+    }
+    return true;
+}
+
+bool BoardLinkGetStatus(BoardControlStatus_t *out)
+{
+    if (out == NULL) return false;
+
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    *out = received_status;
+    bool seen = received_status_seen;
+    __set_PRIMASK(mask);
+    if (ROBOT_BOARD_ROLE != BOARD_ROLE_GIMBAL || !seen ||
+        (uint32_t)(HAL_GetTick() - out->received_ms) >= DUAL_YAW_TIMEOUT_MS) {
+        memset(out, 0, sizeof(*out));
+        return false;
+    }
+    return true;
+}
+
+bool BoardLinkGetBigYawFeedback(BigYawFeedback_t *out)
+{
+    if (out == NULL) return false;
+    CopySnapshot(out, &received_feedback, sizeof(*out));
+    if (ROBOT_BOARD_ROLE != BOARD_ROLE_GIMBAL ||
+        !(out->flags & BIG_YAW_FEEDBACK_VALID) ||
+        !(out->flags & BIG_YAW_MOTOR_ONLINE) ||
+        (uint32_t)(HAL_GetTick() - out->sample_ms) >= DUAL_YAW_TIMEOUT_MS) {
+        memset(out, 0, sizeof(*out));
+        return false;
+    }
+    return true;
+}
+
+bool BoardLinkPeerOnline(void)
+{
+    uint32_t last;
+    bool seen;
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    if (ROBOT_BOARD_ROLE == BOARD_ROLE_GIMBAL) {
+        seen = received_status_seen;
+        last = received_status.received_ms;
+    } else {
+        seen = command_seen || navigation_seen;
+        last = command_seen ? received_command.received_ms : received_navigation.received_ms;
+        if (command_seen && navigation_seen &&
+            (uint32_t)(received_navigation.received_ms - received_command.received_ms) < 0x80000000U)
+            last = received_navigation.received_ms;
+    }
+    __set_PRIMASK(mask);
+    return seen && (uint32_t)(HAL_GetTick() - last) < DUAL_YAW_TIMEOUT_MS;
+}

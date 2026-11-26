@@ -19,6 +19,7 @@
 
 #include "cmsis_os.h"
 #include "pid.h"
+#include <string.h>
 
 #define MAX_MOTOR_NUM 30
 Motor_s * MOTORS[MAX_MOTOR_NUM];
@@ -46,6 +47,10 @@ void MotorInit(
     p_motor->mode = mode;
 
     p_motor->offline = true;
+    /* 反馈与设定值清零。不清的话 set.pos 是未初始化栈值，
+     * 灵足握手期间可能把垃圾值当成目标位置下发。 */
+    memset(&p_motor->fdb, 0, sizeof(p_motor->fdb));
+    memset(&p_motor->set, 0, sizeof(p_motor->set));
 
     MOTORS[MOTORS_USED_NUM] = p_motor;  // 将电机添加到电机列表中
     MOTORS_USED_NUM++;
@@ -62,6 +67,16 @@ bool ScanOfflineMotor(void)
 {
     for (uint32_t i = 0; i < MOTORS_USED_NUM; i++) {
         if (MOTORS[i]->offline) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ScanOfflineMotorType(MotorType_e motor_type)
+{
+    for (uint32_t i = 0; i < MOTORS_USED_NUM; i++) {
+        if (MOTORS[i] != NULL && MOTORS[i]->type == motor_type && MOTORS[i]->offline) {
             return true;
         }
     }

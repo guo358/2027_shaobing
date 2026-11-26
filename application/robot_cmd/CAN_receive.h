@@ -71,6 +71,12 @@ typedef enum __LkMotorType{
 
 extern const DjiMotorMeasure_t * GetDjiMotorMeasurePoint(uint8_t can, uint8_t i);
 
+/* 灵足扩展帧接收诊断（2026-11-26）。只在 CAN1 上统计，只读。 */
+extern volatile uint32_t LingzuExtRxTotal;
+extern volatile uint32_t LingzuExtRxType2;
+extern volatile uint32_t LingzuExtRxMotorId;
+extern volatile uint32_t LingzuLastExtId;
+
 extern CybergearModeState_e GetCybergearModeState(Motor_s * p_motor);
 
 extern void GetMotorMeasure(Motor_s * p_motor);

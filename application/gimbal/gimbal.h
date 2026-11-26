@@ -31,6 +31,7 @@ extern float GetGimbalVelocity(uint8_t axis);
 extern float GetGimbalDeltaYawMid(void);
 extern bool GetGimbalInitJudgeReturn(void);
 extern float CmdGimbalJointState(uint8_t axis);
+extern float GetGimbalPitchMotorPosition(void);
 
 #if GIMBAL_TYPE != GIMBAL_NONE
 

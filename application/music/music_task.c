@@ -34,11 +34,14 @@ uint32_t music_high_water;
 #endif
 
 #define ABNORMAL_WARNING_INTERVAL 5000  // ms
+#define LINGZU_OFFLINE_DEBOUNCE_MS 50   // ms，过滤上电注册到首帧反馈的短暂离线
 
 // 启用遥控器离线报警
 #define ENABLE_ALARM_RC_OFFLINE false
 // 启用电机离线报警
 #define ENABLE_ALARM_MOTOR_OFFLINE true
+// 启用灵族电机离线报警（上板）
+#define ENABLE_ALARM_LINGZU_OFFLINE true
 // 启用裁判系统离线检测
 #define ENABLE_CHECK_REFEREE_OFFLINE true
 
@@ -101,7 +104,13 @@ static uint32_t play_id = 0;  // 0为保留音符，不使用
 
 static uint32_t task_count = 0;
 static uint32_t last_abnormal_warning_time = 0;
+#if ROBOT_BOARD_ROLE == BOARD_ROLE_GIMBAL
+static bool lingzu_was_offline = false;
+static bool lingzu_offline_pending = false;
+static uint32_t lingzu_offline_since = 0;
+#else
 static bool chassis_motor_offline_last;
+#endif
 // static uint32_t last_task_time = 0;
 // static uint32_t task_duration = 0;
 
@@ -176,7 +185,14 @@ static void MusicInit(void)
 {
     fifo_s_init(&play_list_fifo, play_list_fifo_buf, PLAY_LIST_FIFO_BUF_LENGTH);
 
+#if ROBOT_BOARD_ROLE == BOARD_ROLE_GIMBAL
+    /* 上板只负责灵足电机掉线报警，不播放开机音或背景音乐。 */
+    music_step = STEP_NORMAL;
+    is_play = PLAY_NONE;
+    buzzer_off();
+#else
     music_step = STEP_INIT;
+#endif
 
     // clang-format off
     MUSICS[start]             = MusicStartInit();
@@ -201,6 +217,38 @@ static void MusicPlay(void)
             is_play = PLAY_NONE;
         }
     } else {  // 正常状态
+#if ROBOT_BOARD_ROLE == BOARD_ROLE_GIMBAL
+        const uint32_t tick = HAL_GetTick();
+        const bool lingzu_offline_raw =
+            ENABLE_ALARM_LINGZU_OFFLINE && ScanOfflineMotorType(LINGZU_MOTOR);
+
+        if (lingzu_offline_raw) {
+            if (!lingzu_offline_pending) {
+                lingzu_offline_pending = true;
+                lingzu_offline_since = tick;
+            }
+        } else {
+            lingzu_offline_pending = false;
+        }
+        const bool lingzu_offline =
+            lingzu_offline_pending &&
+            tick - lingzu_offline_since >= LINGZU_OFFLINE_DEBOUNCE_MS;
+
+        /* 稳定掉线沿立即报警；持续掉线时每 5 秒重复一次。 */
+        if (lingzu_offline &&
+            (!lingzu_was_offline ||
+             tick - last_abnormal_warning_time >= ABNORMAL_WARNING_INTERVAL)) {
+            fifo_s_put(&play_list_fifo, PLAY_MOTOR_OFFLINE);
+            last_abnormal_warning_time = tick;
+        }
+        lingzu_was_offline = lingzu_offline;
+
+        if (ENABLE_ALARM_RC_OFFLINE && GetRcOffline() &&
+            tick - last_abnormal_warning_time >= ABNORMAL_WARNING_INTERVAL) {
+            fifo_s_put(&play_list_fifo, PLAY_RC_OFFLINE);
+            last_abnormal_warning_time = tick;
+        }
+#else
         const bool chassis_motor_offline =
             ENABLE_ALARM_MOTOR_OFFLINE && AnyChassisMotorOffline();
         const bool chassis_motor_just_offline =
@@ -220,6 +268,7 @@ static void MusicPlay(void)
             /* 不等待5秒周期，任一底盘轮刚离线时立即报警。 */
             fifo_s_put(&play_list_fifo, PLAY_MOTOR_OFFLINE);
         }
+#endif
 
         // 播放列表内容
         if (play_list_fifo.used_num > 0 && is_play == PLAY_NONE) {
@@ -242,11 +291,15 @@ static void MusicPlay(void)
             } break;
 
             default: {
+#if ROBOT_BOARD_ROLE == BOARD_ROLE_GIMBAL
+                buzzer_off();
+#else
                 if ((!ENABLE_CHECK_REFEREE_OFFLINE) || (!GetRefereeOffline())) {
                     PlayMusic(&MUSICS[hao_yun_lai], 0.1f);
                 } else {
                     buzzer_off();
                 }
+#endif
             } break;
         }
     }

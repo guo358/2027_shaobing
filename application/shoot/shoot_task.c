@@ -59,10 +59,10 @@ void shoot_task(void const * pvParameters)
     while (1) {
         // 更新状态量
         ShootObserver();
-        // 处理异常
-        ShootHandleException();
-        // 设置射击模式
+        // 将遥控器/上位机输入转换成统一射击请求
         ShootSetMode();
+        // 安全裁决最后执行，确保离线、过热等保护可以覆盖输入请求
+        ShootHandleException();
         // 设置目标量
         ShootReference();
         // 计算控制量

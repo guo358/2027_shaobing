@@ -44,6 +44,7 @@
 #include "SupCap.h"
 #include "communication_task.h"
 #include "ps2_task.h"
+#include "pitch_test.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -267,6 +268,7 @@ void MX_FREERTOS_Init(void) {
 #if PC_LINK_ENABLE
     osThreadDef(USB_Task, usb_task, osPriorityNormal, 0, 768);
 #elif MOTOR_TEST_MODE == MOTOR_TEST_DM_J4310_NATIVE_SPEED || \
+      GIMBAL_POSITION_HOLD_TEST_ENABLE || PITCH_LIMIT_TEST_ENABLE || \
       (__DEVELOP && DEVELOP_TEST_MODE == DEVELOP_TEST_SUPCAP)
     /* FireWater的snprintf调用链需要更多栈空间，512 word = 2 KiB。 */
     osThreadDef(USB_Task, usb_task, osPriorityNormal, 0, 512);

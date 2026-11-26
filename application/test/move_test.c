@@ -487,7 +487,7 @@ void LingzuMotionHoldZeroTest(bool enabled)
 
     GetMotorMeasure(&motor);
     if (!enabled) {
-        (void)LingzuStop(&motor);
+        (void)LingzuStop(&motor, false);
         return;
     }
 

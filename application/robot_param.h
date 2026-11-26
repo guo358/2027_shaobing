@@ -19,11 +19,16 @@
 #define ROBOT_PARAM_H
 
 
+#include "board_config.h"
 #include "robot_typedef.h"
 #include "struct_typedef.h"
 
-//导入具体的机器人参数配置文件
+// 根据上下板角色开关自动导入对应的机器人参数配置文件
+#if (ROBOT_BOARD_ROLE == BOARD_ROLE_GIMBAL)
+#include "robot_param_omni_gimbal.h"
+#else
 #include "robot_param_omni_infantry.h"
+#endif
 
 // 选择机器人的各种类型
 // 【遥控器类型】必须和实际硬件一致：
@@ -35,7 +40,11 @@
 #define __DEVELOP 0                // 关闭开发测试任务
 #define __DEBUG 0                  // 调试模式
 #define __TUNING 0                 // 调参模式
-#define __MUSIC_ON 0               // 开启音乐
+#if (ROBOT_BOARD_ROLE == BOARD_ROLE_GIMBAL)
+#define __MUSIC_ON 1               // 上板开启蜂鸣器任务（用于灵足电机掉线报警）
+#else
+#define __MUSIC_ON 0               // 下板默认关闭音乐
+#endif
 #define __TUNING_MODE TUNING_NONE  // 调参模式
 #define __HEAT_IMU 1  // 加热IMU(防止Debug时因断点导致pid失效产生过热，烧坏IMU)
 #define __IMU_CONTROL_TEMPERATURE 35 // (度)IMU目标控制温度

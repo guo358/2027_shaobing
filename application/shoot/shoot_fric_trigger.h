@@ -1,127 +1,141 @@
-/**
-  ****************************(C) COPYRIGHT 2024 Polarbear****************************
-  * @file       shoot_fric.c/h
-  * @brief      使用摩擦轮的发射机构控制器。
-  * @note       包括初始化，目标量更新、状态量更新、控制量计算与直接控制量的发送
-  * @history
-  *  Version    Date            Author          Modification
-  *  V1.0.0     Apr-1-2024      Penguin         1. done
-  *  V1.0.1     Apr-16-2024     Penguin         1. 完成基本框架
-  *  V1.1.0     2025-1-15       CJH             1. 实现基本功能
-  *  V2.0.0     2025-3-3        CJH             1. 兼容了达妙4310拨弹盘和大疆2006拨弹盘
-  *                                             2. 完善了单发功能，上位机火控功能
-  *                                             3. 增加了热量限制
-  @verbatim
-  ==============================================================================
+#ifndef SHOOT_FRIC_TRIGGER_H
+#define SHOOT_FRIC_TRIGGER_H
 
-  ==============================================================================
-  @endverbatim
-  ****************************(C) COPYRIGHT 2024 Polarbear****************************
-*/
 #include "robot_param.h"
 
 #if (SHOOT_TYPE == SHOOT_FRIC_TRIGGER)
-#ifndef SHOOT_FRIC_H
-#define SHOOT_FRIC_H
+
+#include <stdbool.h>
+
 #include "motor.h"
 #include "pid.h"
 #include "remote_control.h"
-#include "shoot.h"
-#include "CAN_communication.h"
-#include "math.h"
-#include "usb_debug.h"
-#include "supervisory_computer_cmd.h"
-#include "user_lib.h"
-#include "arm_math.h"
-#include "referee.h"
-#include "detect_task.h"
 
-
-typedef enum 
-{
-    LOAD_STOP,      // 停止拨盘
-    LAOD_BULLET,    // 单发模式
-    LOAD_BURSTFIRE,  // 连发模式,对速度闭环
-    LOAD_BLOCK       // 堵转，模式
+typedef enum {
+    LOAD_STOP = 0,
+    LOAD_SINGLE,
+    LOAD_CONTINUOUS,
+    LOAD_REVERSE,
 } LoadMode_e;
 
-typedef enum 
-{
-    FRIC_NOT_READY,      // 未准备发射
-    FRIC_READY,          // 准备发射
+typedef enum {
+    FRIC_NOT_READY = 0,
+    FRIC_READY,
 } FricState_e;
 
-typedef struct feedback
-{
-  fp32 trigger_angel_fdb;// 拨弹盘输出轴位置
-  fp32 trigger_speed_fdb;// 拨弹盘输出轴速度
-  fp32 fric_speed_fdb_L;   // 摩擦轮输出轴速度
-  fp32 fric_speed_fdb_R;
-} Fdb;
+typedef enum {
+    SHOOT_REQUEST_STOP = 0,
+    SHOOT_REQUEST_SINGLE,
+    SHOOT_REQUEST_CONTINUOUS,
+} ShootRequest_e;
 
-typedef struct reference
-{
-  fp32 trigger_angel_ref;// 拨弹盘位置期望
-  fp32 trigger_speed_ref;// 拨弹盘速度期望
-  fp32 fric_speed_ref_L;   // 摩擦轮速度期望
-  fp32 fric_speed_ref_R;
-} Ref;
+typedef enum {
+    SHOOT_JAM_NORMAL = 0,
+    SHOOT_JAM_BACKOFF,
+    SHOOT_JAM_SETTLING,
+    SHOOT_JAM_FAULT,
+} ShootJamState_e;
 
-typedef struct
-{
-  const RC_ctrl_t * rc;  // 射击使用的遥控器指针
-  LoadMode_e mode;       // 射击模式
-  FricState_e state;     // 摩擦轮状态
+typedef enum {
+    SHOOT_FAULT_NONE = 0,
+    SHOOT_FAULT_RETRY_LIMIT,
+    SHOOT_FAULT_BACKOFF_TIMEOUT,
+} ShootFault_e;
 
-  Motor_s fric_motor[2];  // 摩擦轮电机
-  Motor_s trigger_motor;  // 拨弹盘电机
+typedef struct {
+    fp32 trigger_angle;
+    fp32 trigger_speed;
+    fp32 fric_speed_left;
+    fp32 fric_speed_right;
+} ShootFeedback_t;
 
-    //pid
-  pid_type_def trigger_angel_pid;
-  pid_type_def trigger_speed_pid;
-  pid_type_def fric_pid[2];
+typedef struct {
+    fp32 trigger_angle;
+    fp32 trigger_speed;
+    fp32 fric_speed_left;
+    fp32 fric_speed_right;
+    fp32 bullet_frequency;
+} ShootReference_t;
 
-    //block_reverse
-  uint16_t reverse_time;
-  uint16_t block_time;
-  fp32 last_trigger_vel;
-  fp32 last_fric_vel;
-    
-    //feedback
-  Fdb FDB;
-  
-    //reference
-  Ref REF;
+typedef struct {
+    int16_t fric_current_left;
+    int16_t fric_current_right;
+    int16_t trigger_current;
+} ShootOutput_t;
 
-    //flag
-  uint16_t fric_flag; //    摩擦轮状态
-  uint16_t move_flag; //    拨弹盘角度状态，用于判断单发射击执行情况
-  uint16_t shoot_flag;//    鼠标左键状态，用于判断弹发射击启动
+typedef struct {
+    uint8_t bullet_num;
+    fp32 trigger_external_ratio;
+    fp32 trigger_motor_ratio;
+    fp32 fric_ready_speed;
+    fp32 single_tolerance;
+} ShootConfig_t;
 
-   //ecd
-  int16_t last_ecd; //     上一个ecd
-  int16_t ecd_count;//     ecd计数
+typedef struct {
+    bool enabled;
+    bool armed;
+    bool fric_at_speed;
+    bool heat_allowed;
+    bool single_active;
+    bool mouse_left_last;
+    bool trigger_ecd_initialized;
+    bool block_tracking;
+    bool healthy_tracking;
+    ShootRequest_e request;
+    LoadMode_e mode;
+    FricState_e fric_state;
+    ShootJamState_e jam_state;
+    ShootFault_e fault;
+    uint8_t recovery_attempts;
+    uint16_t mouse_hold_time;
+    int16_t last_ecd;
+    int16_t ecd_count;
+    uint16_t heat_limit;
+    uint16_t heat;
+    uint32_t block_started_ms;
+    uint32_t load_phase_started_ms;
+    uint32_t jam_phase_started_ms;
+    uint32_t healthy_started_ms;
+    uint32_t jam_count;
+    fp32 backoff_start_angle;
+    fp32 backoff_target_angle;
+    fp32 block_origin_angle;
+    fp32 block_min_delta;
+    fp32 block_max_delta;
+    fp32 effective_trigger_speed;
+} ShootRuntime_t;
 
-  // heat
-  uint16_t heat_limit;
-  uint16_t heat;
-  uint16_t mr_time;
+typedef struct {
+    const RC_ctrl_t *rc;
+    ShootConfig_t config;
+    ShootFeedback_t feedback;
+    ShootReference_t reference;
+    ShootOutput_t output;
+    ShootRuntime_t runtime;
+
+    Motor_s fric_motor[2];
+    Motor_s trigger_motor;
+    pid_type_def trigger_angle_pid;
+    pid_type_def trigger_speed_pid;
+    pid_type_def fric_pid[2];
 } Shoot_s;
 
+void ShootInit(void);
+void ShootSetMode(void);
+void ShootHandleException(void);
+void ShootObserver(void);
+void ShootReference(void);
+void ShootConsole(void);
+void ShootSendCmd(void);
 
+/* 遥控器、自瞄和测试代码统一通过这些接口发出控制请求。 */
+void ShootEnable(bool enable);
+void ShootArm(bool arm);
+void ShootSetFrequency(fp32 bullet_frequency);
+void ShootRequestSingle(void);
+void ShootRequestContinuous(bool enable);
+void ShootStop(void);
+const Shoot_s *ShootGetState(void);
 
-extern void ShootInit(void);
-
-extern void ShootSetMode(void);
-
-extern void ShootObserver(void);
-
-extern void ShootReference(void);
-
-extern void ShootConsole(void);
-
-extern void ShootSendCmd(void);
-
-#endif  // SHOOT_FRIC_H
-#endif  // SHOOT_TYPE == SHOOT_FRIC
-
+#endif
+#endif

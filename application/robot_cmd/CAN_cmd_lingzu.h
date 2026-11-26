@@ -18,6 +18,12 @@
 #define LINGZU_MODE_CURRENT  3U
 #define LINGZU_MODE_CSP      5U
 
+/* 发送诊断计数（2026-11-26），定义在 CAN_cmd_lingzu.c。
+ * 配合 CAN_receive.h 里的 LingzuExtRx* 一起判读收发哪一侧断了。 */
+extern volatile uint32_t LingzuTxOk;
+extern volatile uint32_t LingzuTxBusy;
+extern volatile uint32_t LingzuTxErr;
+
 HAL_StatusTypeDef LingzuControl(
     Motor_s *p_motor, float torque, float position, float velocity, float kp, float kd);
 HAL_StatusTypeDef LingzuMotionControl(Motor_s *p_motor, float kp, float kd);
@@ -26,11 +32,13 @@ HAL_StatusTypeDef LingzuCurrentControl(Motor_s *p_motor);
 HAL_StatusTypeDef LingzuEnable(Motor_s *p_motor);
 HAL_StatusTypeDef LingzuSetMode(Motor_s *p_motor, uint8_t mode);
 HAL_StatusTypeDef LingzuSetActiveReport(Motor_s *p_motor, bool enable);
+HAL_StatusTypeDef LingzuEnableEl05Report(Motor_s *p_motor);
 HAL_StatusTypeDef LingzuRequestFeedback(Motor_s *p_motor);
 HAL_StatusTypeDef LingzuReadParam(Motor_s *p_motor, uint16_t index);
 HAL_StatusTypeDef LingzuWriteParam(Motor_s *p_motor, uint16_t index, float value);
+HAL_StatusTypeDef LingzuWriteParamU32(Motor_s *p_motor, uint16_t index, uint32_t value);
 HAL_StatusTypeDef LingzuWriteParamU8(Motor_s *p_motor, uint16_t index, uint8_t value);
 HAL_StatusTypeDef LingzuSendTarget(Motor_s *p_motor, float kp, float kd);
-HAL_StatusTypeDef LingzuStop(Motor_s *p_motor);
+HAL_StatusTypeDef LingzuStop(Motor_s *p_motor, bool clear_fault);
 
 #endif /* CAN_CMD_LINGZU_H */

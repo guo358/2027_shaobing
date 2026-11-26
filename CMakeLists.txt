@@ -13,23 +13,30 @@ project(StandardRobotpp_master LANGUAGES C CXX ASM)
 
 set(CMAKE_CXX_STANDARD 14)
 
-set(ROBOT_BOARD_ROLE "CHASSIS" CACHE STRING "Target board role: CHASSIS (lower) or GIMBAL (upper)")
-set_property(CACHE ROBOT_BOARD_ROLE PROPERTY STRINGS CHASSIS GIMBAL)
+set(ROBOT_BOARD_ROLE "CHASSIS" CACHE STRING "Target board role: CHASSIS (lower/0), GIMBAL (upper/1), or HEADER (use board_config.h)")
+set_property(CACHE ROBOT_BOARD_ROLE PROPERTY STRINGS CHASSIS GIMBAL HEADER)
 string(TOUPPER "${ROBOT_BOARD_ROLE}" ROBOT_BOARD_ROLE_UPPER)
 if(ROBOT_BOARD_ROLE_UPPER STREQUAL "CHASSIS" OR ROBOT_BOARD_ROLE_UPPER STREQUAL "0")
     set(ROBOT_BOARD_ROLE_VALUE 0)
+    set(ROBOT_BOARD_ROLE_DEF "ROBOT_BOARD_ROLE=${ROBOT_BOARD_ROLE_VALUE}")
+    message(STATUS "Configuring firmware for ROBOT_BOARD_ROLE=${ROBOT_BOARD_ROLE_UPPER} (${ROBOT_BOARD_ROLE_VALUE})")
 elseif(ROBOT_BOARD_ROLE_UPPER STREQUAL "GIMBAL" OR ROBOT_BOARD_ROLE_UPPER STREQUAL "1")
     set(ROBOT_BOARD_ROLE_VALUE 1)
+    set(ROBOT_BOARD_ROLE_DEF "ROBOT_BOARD_ROLE=${ROBOT_BOARD_ROLE_VALUE}")
+    message(STATUS "Configuring firmware for ROBOT_BOARD_ROLE=${ROBOT_BOARD_ROLE_UPPER} (${ROBOT_BOARD_ROLE_VALUE})")
+elseif(ROBOT_BOARD_ROLE_UPPER STREQUAL "HEADER")
+    set(ROBOT_BOARD_ROLE_DEF "")
+    message(STATUS "Configuring firmware using ROBOT_BOARD_ROLE from application/board_config.h")
 else()
-    message(FATAL_ERROR "Invalid ROBOT_BOARD_ROLE='${ROBOT_BOARD_ROLE}'. Expected CHASSIS (0) or GIMBAL (1).")
+    message(FATAL_ERROR "Invalid ROBOT_BOARD_ROLE='${ROBOT_BOARD_ROLE}'. Expected CHASSIS (0), GIMBAL (1), or HEADER.")
 endif()
-message(STATUS "Configuring firmware for ROBOT_BOARD_ROLE=${ROBOT_BOARD_ROLE_UPPER} (${ROBOT_BOARD_ROLE_VALUE})")
 
 # 芯片型号 + HAL 使能 + CMSIS-DSP + FPU + 上下板角色开关
 # 注意：__CC_ARM 是 ARMCC 专用宏，GCC 下绝不能定义
-add_compile_definitions(USE_HAL_DRIVER STM32F407xx ARM_MATH_CM4 __FPU_PRESENT=1U ROBOT_BOARD_ROLE=${ROBOT_BOARD_ROLE_VALUE})
+add_compile_definitions(USE_HAL_DRIVER STM32F407xx ARM_MATH_CM4 __FPU_PRESENT=1U ${ROBOT_BOARD_ROLE_DEF})
 
 include_directories(application)
+include_directories(application/app_test)
 include_directories(application/assist)
 include_directories(application/chassis)
 include_directories(application/communication)
@@ -122,13 +129,17 @@ add_executable(StandardRobotpp_master
         application/communication/usb_debug.h
         application/communication/usb_task.c
         application/communication/usb_task.h
-        # 当前配置启用直接Yaw/Pitch云台；虚拟云台文件由GIMBAL_TYPE条件编译为空。
+        # 云台模块：根据 GIMBAL_TYPE / GIMBAL_YAW_DOUBLE_ENABLE 自动条件编译上板或下板云台
         application/gimbal/gimbal.h
-        # application/gimbal/gimbal.c
+        application/gimbal/gimbal.c
         application/gimbal/gimbal_task.c
         application/gimbal/gimbal_task.h
         application/gimbal/gimbal_virtual.c
         application/gimbal/gimbal_virtual.h
+        application/gimbal/gimbal_yaw_pitch_direct.c
+        application/gimbal/gimbal_yaw_pitch_direct.h
+        application/gimbal/double_yaw_control.c
+        application/gimbal/double_yaw_control.h
         application/IMU/IMU.h
         application/IMU/IMU_solve.c
         application/IMU/IMU_solve.h
@@ -213,13 +224,17 @@ add_executable(StandardRobotpp_master
         application/robot_cmd/PWM_cmd_servo.h
         application/robot_cmd/SupCap.c
         application/robot_cmd/SupCap.h
-        # 发射机构已禁用（SHOOT_TYPE == SHOOT_NONE）：shoot 模块不参与编译
-        # application/shoot/shoot.c
-        # application/shoot/shoot.h
-        # application/shoot/shoot_fric_trigger.c
-        # application/shoot/shoot_fric_trigger.h
-        # application/shoot/shoot_task.c
-        # application/shoot/shoot_task.h
+        # 发射机构模块：由 SHOOT_TYPE 条件编译（上板启用，下板自动编译为空）
+        application/shoot/shoot.c
+        application/shoot/shoot.h
+        application/shoot/shoot_fric_trigger.c
+        application/shoot/shoot_fric_trigger.h
+        application/shoot/shoot_task.c
+        application/shoot/shoot_task.h
+        application/app_test/shoot_test.c
+        application/app_test/shoot_test.h
+        application/app_test/pitch_test.c
+        application/app_test/pitch_test.h
         application/typedef/attribute_typedef.h
         application/typedef/can_typedef.h
         application/typedef/custom_typedef.h

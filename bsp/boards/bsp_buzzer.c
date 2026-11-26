@@ -19,6 +19,13 @@ void buzzer_off(void)
  */
 void buzzer_note(uint16_t note,float volume)
 {
+    /* 0 Hz 表示休止符，避免后续频率计算发生除零。 */
+    if (note == 0U || volume <= 0.0f)
+    {
+        buzzer_off();
+        return;
+    }
+
     if(volume > 1.0f)
     {
         volume = 1.0f;

@@ -52,6 +52,11 @@ static DjiMotorMeasure_t CAN2_DJI_MEASURE[11];
 static CybergearMeasure_s CAN1_CYBERGEAR_MEASURE[LINGZU_NUM + 1U];
 static CybergearMeasure_s CAN2_CYBERGEAR_MEASURE[LINGZU_NUM + 1U];
 
+volatile uint32_t LingzuExtRxTotal;
+volatile uint32_t LingzuExtRxType2;
+volatile uint32_t LingzuExtRxMotorId;
+volatile uint32_t LingzuLastExtId;
+
 static DmMeasure_s CAN1_DM_MEASURE[DM_NUM];
 static DmMeasure_s CAN2_DM_MEASURE[DM_NUM];
 
@@ -395,8 +400,19 @@ static void CybergearRxDecode(Motor_s * p_motor, uint8_t rx_data[8])
  */
 static void DecodeExtIdData(hcan_t * CAN, CAN_RxHeaderTypeDef * rx_header, uint8_t rx_data[8])
 {
+    if (CAN == &hcan1)
+    {
+        LingzuExtRxTotal++;
+        LingzuLastExtId = rx_header->ExtId;
+    }
+
     if (((rx_header->ExtId >> 24) & 0x1FU) != 2U) return;
     uint8_t motor_id = (uint8_t)(rx_header->ExtId >> 8);
+    if (CAN == &hcan1)
+    {
+        LingzuExtRxType2++;
+        LingzuExtRxMotorId = motor_id;
+    }
     if (motor_id == 0U || motor_id > LINGZU_NUM) return;
 
     if (CAN == &hcan1)  // 接收到的数据是通过 CAN1 接收的

@@ -18,6 +18,7 @@
 
 #include "usb_task.h"
 #include "pc_usb_link.h"
+#include "pitch_test.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -418,6 +419,24 @@ void usb_task(void const * argument)
     {
         UsbSendSupCapFireWater();
         vTaskDelay(SUP_CAP_COMMAND_PERIOD_MS);
+    }
+#elif GIMBAL_POSITION_HOLD_TEST_ENABLE
+    /* 云台双轴位置保持测试独占 CDC，输出可直接由 VOFA+ 记录。 */
+    MX_USB_DEVICE_Init();
+    vTaskDelay(10);
+    while (1)
+    {
+        GimbalPositionHoldTestUsbTaskStep();
+        vTaskDelay(PITCH_TEST_TELEMETRY_PERIOD_MS);
+    }
+#elif PITCH_LIMIT_TEST_ENABLE
+    /* Pitch机械限位测试独占CDC，避免与LIF或原北极熊二进制协议混发。 */
+    MX_USB_DEVICE_Init();
+    vTaskDelay(10);
+    while (1)
+    {
+        PitchTestUsbTaskStep();
+        vTaskDelay(PITCH_TEST_TELEMETRY_PERIOD_MS);
     }
 #endif
 

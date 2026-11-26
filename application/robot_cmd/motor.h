@@ -265,5 +265,6 @@ extern void MotorInit(
     float reduction_ratio, uint16_t mode);
 
 extern bool ScanOfflineMotor(void);
+extern bool ScanOfflineMotorType(MotorType_e motor_type);
 
 #endif  // MOTOR_H

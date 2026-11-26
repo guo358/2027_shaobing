@@ -5,6 +5,7 @@
 #include "communication.h"
 #include "robot_param.h"
 #include "dual_yaw_can.h"
+#include "CAN_communication.h"
 
 #if ROBOT_BOARD_ROLE == BOARD_ROLE_CHASSIS
 #include "chassis_omni.h"
@@ -69,6 +70,9 @@ void communication_task(void const * pvParameters)
 void board_communication_task(void const * pvParameters)
 {
     (void)pvParameters;
+#if ROBOT_BOARD_ROLE == BOARD_ROLE_GIMBAL
+    uint32_t last_rc_send_ms = 0U;
+#endif
     vTaskDelay(BOARD_COMMUNICATION_TASK_INIT_TIME);
 
     while (1) {
@@ -76,6 +80,14 @@ void board_communication_task(void const * pvParameters)
         PublishBoardStatus();
 #endif
         BoardLinkSendLoop();
+#if ROBOT_BOARD_ROLE == BOARD_ROLE_GIMBAL
+        const uint32_t now = HAL_GetTick();
+        if ((uint32_t)(now - last_rc_send_ms) >= CHASSIS_BOARD_SEND_PERIOD_MS) {
+            last_rc_send_ms = now;
+            CanSendRcDataToBoard(CHASSIS_BOARD_CAN, CHASSIS_PEER_BOARD_ID, 0U);
+            CanSendRcDataToBoard(CHASSIS_BOARD_CAN, CHASSIS_PEER_BOARD_ID, 1U);
+        }
+#endif
         vTaskDelay(BOARD_COMMUNICATION_TASK_TIME_MS);
     }
 }

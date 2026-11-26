@@ -21,15 +21,25 @@
 
 #include "attribute_typedef.h"
 #include "cmsis_os.h"
+#include "double_yaw_control.h"
 #include "gimbal_yaw_pitch_direct.h"
+#include "robot_param.h"
 #include "usb_debug.h"
 
 #ifndef GIMBAL_TASK_INIT_TIME
+#if GIMBAL_TYPE == GIMBAL_DOUBLE_YAW
+#define GIMBAL_TASK_INIT_TIME DOUBLE_YAW_STARTUP_MS
+#else
 #define GIMBAL_TASK_INIT_TIME 200
+#endif
 #endif  // GIMBAL_TASK_INIT_TIME
 
 #ifndef GIMBAL_CONTROL_TIME
+#if GIMBAL_TYPE == GIMBAL_DOUBLE_YAW
+#define GIMBAL_CONTROL_TIME DOUBLE_YAW_CONTROL_PERIOD_MS
+#else
 #define GIMBAL_CONTROL_TIME 1
+#endif
 #endif  // GIMBAL_CONTROL_TIME
 
 #if INCLUDE_uxTaskGetStackHighWaterMark

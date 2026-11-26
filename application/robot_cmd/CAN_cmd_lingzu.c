@@ -15,6 +15,11 @@
 #define LINGZU_TORQUE_MIN     (-LINGZU_TORQUE_LIMIT)
 #define LINGZU_TORQUE_MAX     (LINGZU_TORQUE_LIMIT)
 
+/* 发送诊断（2026-11-26）：区分"根本没发出"和"发了但电机不回"。 */
+volatile uint32_t LingzuTxOk;
+volatile uint32_t LingzuTxBusy;
+volatile uint32_t LingzuTxErr;
+
 static hcan_t *get_hcan(const Motor_s *p_motor)
 {
     if (p_motor == NULL || p_motor->type != LINGZU_MOTOR) return NULL;
@@ -44,7 +49,11 @@ static HAL_StatusTypeDef send_data(hcan_t *hcan, uint8_t motor_id, uint8_t type,
     packet.tx_header.ExtId =
         ((uint32_t)type << 24) | ((uint32_t)id_data << 8) | motor_id;
     memcpy(packet.tx_data, bytes, sizeof(packet.tx_data));
-    return CAN_SendTxMessage(&packet);
+    const HAL_StatusTypeDef status = CAN_SendTxMessage(&packet);
+    if (status == HAL_OK) LingzuTxOk++;
+    else if (status == HAL_BUSY) LingzuTxBusy++;
+    else LingzuTxErr++;
+    return status;
 }
 
 static HAL_StatusTypeDef send_frame(const Motor_s *p_motor, uint8_t type,
@@ -84,14 +93,17 @@ HAL_StatusTypeDef LingzuMotionControl(Motor_s *p_motor, float kp, float kd)
 
 HAL_StatusTypeDef LingzuWriteParam(Motor_s *p_motor, uint16_t index, float value)
 {
-    uint8_t bytes[8] = {(uint8_t)index, (uint8_t)(index >> 8), 0U, 0U, 0U, 0U, 0U, 0U};
     uint32_t raw_value;
-    if (p_motor == NULL || p_motor->type != LINGZU_MOTOR || !isfinite(value)) return HAL_ERROR;
+    if (!isfinite(value)) return HAL_ERROR;
     memcpy(&raw_value, &value, sizeof(raw_value));
-    bytes[4] = (uint8_t)raw_value;
-    bytes[5] = (uint8_t)(raw_value >> 8);
-    bytes[6] = (uint8_t)(raw_value >> 16);
-    bytes[7] = (uint8_t)(raw_value >> 24);
+    return LingzuWriteParamU32(p_motor, index, raw_value);
+}
+
+HAL_StatusTypeDef LingzuWriteParamU32(Motor_s *p_motor, uint16_t index, uint32_t value)
+{
+    const uint8_t bytes[8] = {(uint8_t)index, (uint8_t)(index >> 8), 0U, 0U,
+        (uint8_t)value, (uint8_t)(value >> 8), (uint8_t)(value >> 16), (uint8_t)(value >> 24)};
+    if (p_motor == NULL || p_motor->type != LINGZU_MOTOR) return HAL_ERROR;
     return send_frame(p_motor, 18U, LINGZU_MASTER_ID, bytes);
 }
 
@@ -132,6 +144,12 @@ HAL_StatusTypeDef LingzuSetActiveReport(Motor_s *p_motor, bool enable)
 {
     const uint8_t bytes[8] = {1U, 2U, 3U, 4U, 5U, 6U, enable ? 1U : 0U, 0U};
     if (p_motor == NULL || p_motor->type != LINGZU_MOTOR) return HAL_ERROR;
+    return send_frame(p_motor, 24U, LINGZU_MASTER_ID, bytes);
+}
+
+HAL_StatusTypeDef LingzuEnableEl05Report(Motor_s *p_motor)
+{
+    const uint8_t bytes[8] = {1U, 2U, 3U, 4U, 5U, 6U, 1U, 8U};
     return send_frame(p_motor, 24U, LINGZU_MASTER_ID, bytes);
 }
 
@@ -194,9 +212,9 @@ HAL_StatusTypeDef LingzuSendTarget(Motor_s *p_motor, float kp, float kd)
     }
 }
 
-HAL_StatusTypeDef LingzuStop(Motor_s *p_motor)
+HAL_StatusTypeDef LingzuStop(Motor_s *p_motor, bool clear_fault)
 {
-    static const uint8_t bytes[8] = {0U};
+    uint8_t bytes[8] = {clear_fault ? 1U : 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U};
     if (p_motor == NULL || p_motor->type != LINGZU_MOTOR) return HAL_ERROR;
     return send_frame(p_motor, 4U, LINGZU_MASTER_ID, bytes);
 }
